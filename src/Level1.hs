@@ -7,7 +7,6 @@ import Data.Map qualified as Map
 import Data.Set qualified as Set
 import Syntax
 import Types
-import MetaUtils (todo)
 
 
 -- 1.1. Построение ограничений.
@@ -26,9 +25,21 @@ equations env@(Env types) term expected = case term of
   Var name -> case Map.lookup name types of
     Nothing -> throwError ("Свободная переменная: " <> name)
     Just ty -> pure [(expected, ty)]
-  Lam _ _ -> todo "equations.Lam"
-  App _ _ -> todo "equations.App"
-  If {} -> todo "equations.If"
+  Lam name body -> do
+    arg <- fresh
+    res <- fresh
+    bodyEqs <- equations (Env (Map.insert name arg types)) body res
+    pure ((expected, arg :-> res) : bodyEqs)
+  App function argument -> do
+    argTy <- fresh
+    funEqs <- equations env function (argTy :-> expected)
+    argEqs <- equations env argument argTy
+    pure (funEqs ++ argEqs)
+  If condition consequent alternative -> do
+    condEqs <- equations env condition TBool
+    thenEqs <- equations env consequent expected
+    elseEqs <- equations env alternative expected
+    pure (condEqs ++ thenEqs ++ elseEqs)
 
 
 -- 1.2. Главный унификатор.
@@ -37,7 +48,21 @@ equations env@(Env types) term expected = case term of
 -- сообщите причину отказа.
 
 unify :: MonadError String m => Ty -> Ty -> m SubstTy
-unify = todo "unify"
+unify left right = case (left, right) of
+  (TVar name, ty)
+    | ty == TVar name -> pure mempty
+    | name `Set.member` freeTVars ty ->
+        throwError ("Возникает циклическое ограничение: " <> name <> " встречается в " <> show ty)
+    | otherwise -> pure (substTyOf [(name, ty)])
+  (ty, TVar name) ->
+    unify (TVar name) ty
+  (TInt, TInt) -> pure mempty
+  (TBool, TBool) -> pure mempty
+  (lhs1 :-> rhs1, lhs2 :-> rhs2) -> do
+    s1 <- unify lhs1 lhs2
+    s2 <- unify (s1 `appSubstTy` rhs1) (s1 `appSubstTy` rhs2)
+    pure (s2 <> s1)
+  _ -> throwError ("Несовместимые типы: " <> show left <> " и " <> show right)
 
 
 -- 1.3. Решение системы уравнений.
@@ -47,7 +72,14 @@ unify = todo "unify"
 -- В Types даны применение и композиция подстановок.
 
 solve :: MonadError String m => [Equation] -> m SubstTy
-solve = todo "solve"
+solve = go mempty
+  where
+    go subst [] = pure subst
+    go subst ((left, right) : rest) = do
+      let left' = subst `appSubstTy` left
+          right' = subst `appSubstTy` right
+      s <- unify left' right'
+      go (s <> subst) rest
 
 
 -- 1.4. Главный тип замкнутого терма.
@@ -56,5 +88,8 @@ solve = todo "solve"
 -- к типу корня. Если у терма нет типа, верните ошибку.
 
 inferClosed :: Expr -> Either String Ty
-inferClosed _term = runInfer do
-  todo "inferClosed"
+inferClosed term = runInfer do
+  res <- fresh
+  eqs <- equations (Env Map.empty) term res
+  subst <- solve eqs
+  pure (subst `appSubstTy` res)
